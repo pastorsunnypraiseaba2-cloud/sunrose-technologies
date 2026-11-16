@@ -58,6 +58,8 @@
   .login .form-card{width:100%;max-width:440px}
   .help{font-size:.85rem;color:var(--dim);margin-top:8px}
   .code{font-family:ui-monospace,Menlo,monospace;font-size:.82rem;background:#0A1A31;border:1px solid var(--line);border-radius:10px;padding:12px;white-space:pre-wrap;word-break:break-all;color:var(--silver)}
+  .s-paid{background:rgba(74,222,128,.12);color:#86EFAC}.s-trial,.s-early{background:rgba(247,165,49,.15);color:var(--gold)}.s-expired{background:rgba(169,183,204,.12);color:var(--muted)}
+  .tos-meta{display:block;color:var(--dim);font-size:.8rem;margin-top:2px}
   .empty{padding:28px;text-align:center;color:var(--muted);border:1px dashed var(--line-2);border-radius:14px}
   @media (max-width:800px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.plan-row{grid-template-columns:1fr 1fr}.plan-row .pn{grid-column:1/-1}}
   @media (max-width:560px){.row{grid-template-columns:1fr auto}.row .d{grid-column:1/-1;order:-1}.kv{grid-template-columns:1fr}.kv dt{margin-top:6px}.detail{padding:18px}}
@@ -99,6 +101,7 @@
       <section class="a-panel" id="p-pricing" role="tabpanel"></section>
       <section class="a-panel" id="p-articles" role="tabpanel"></section>
       <section class="a-panel" id="p-subscribers" role="tabpanel"></section>
+      <section class="a-panel" id="p-traderos" role="tabpanel"></section>
       <section class="a-panel" id="p-team" role="tabpanel"></section>
     </main>
   </div>
@@ -206,6 +209,7 @@
     { id: "pricing", label: "Pricing", roles: ["super_admin", "finance"] },
     { id: "articles", label: "Articles", roles: ["super_admin", "content"] },
     { id: "subscribers", label: "Subscribers", roles: ["super_admin", "content", "support"] },
+    { id: "traderos", label: "Trader OS members", roles: ["super_admin", "support", "finance"] },
     { id: "team", label: "Team & activity", roles: ["super_admin"] }
   ];
   var ROLE_NAMES = { super_admin: "Super Administrator", content: "Content Administrator", support: "Customer Support", finance: "Finance Administrator" };
@@ -230,7 +234,7 @@
     document.querySelectorAll(".a-tabs button").forEach(function (b) { b.setAttribute("aria-selected", String(b.id === "t-" + id)); });
     document.querySelectorAll(".a-panel").forEach(function (p) { p.classList.toggle("on", p.id === "p-" + id); });
     try { history.replaceState(null, "", "#" + id); } catch (e) {}
-    ({ overview: overview, enquiries: enquiries, pricing: pricing, articles: articles, subscribers: subscribers, team: team })[id]();
+    ({ overview: overview, enquiries: enquiries, pricing: pricing, articles: articles, subscribers: subscribers, traderos: traderos, team: team })[id]();
   }
 
   /* ---------- Overview ---------- */
@@ -414,6 +418,68 @@
         var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = "sunrose-subscribers.csv"; document.body.appendChild(a); a.click(); a.remove();
       });
     }).catch(function (e) { $("#s-list").innerHTML = '<p class="muted">' + esc(e.message) + '</p>'; });
+  }
+
+  /* ---------- Trader OS members (from the Trader OS database, via the relay) ---------- */
+  var RELAY = "https://sunrose-relay.vercel.app";
+  var TOS = null;
+  var TOS_LABEL = { paid: "Paid", cancelled: "Cancelled", trial: "Free trial", early: "Early access", expired: "Expired" };
+  function traderos() {
+    var p = $("#p-traderos");
+    p.innerHTML = '<div class="a-h"><h2>Trader OS members</h2><div class="btns"><button class="btn btn-line btn-sm" type="button" id="t-refresh">Refresh</button><button class="btn btn-line btn-sm" type="button" id="t-csv">Download CSV</button></div></div>' +
+      '<div class="kpis" id="t-kpis"></div>' +
+      '<div class="filters" style="margin-top:20px"><label class="sr-only" for="t-filter">Show</label><select id="t-filter">' +
+      '<option value="">All members</option><option value="never">Never analysed</option><option value="active">Active in last 7 days</option><option value="paid">Paying</option><option value="trial">On free trial / early access</option><option value="expired">Expired</option></select>' +
+      '<label class="sr-only" for="t-q">Search</label><input id="t-q" type="search" placeholder="Search email"></div>' +
+      '<div id="t-list"><p class="muted">Loading…</p></div><p class="help" id="t-note"></p>';
+    var load = function () {
+      $("#t-list").innerHTML = '<p class="muted">Loading…</p>';
+      refreshIfNeeded().then(function () {
+        return fetch(RELAY + "/api/trader-members", { headers: { Authorization: "Bearer " + session.access_token } });
+      }).then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || ("Error " + r.status)); return j; }); })
+        .then(function (j) {
+          TOS = j; var s = j.summary;
+          $("#t-kpis").innerHTML = [["Members", s.members], ["Paying", s.paying], ["Analysed in last 7 days", s.active_7d], ["Never analysed", s.never]]
+            .map(function (k) { return '<div class="kpi"><b>' + esc(k[1]) + '</b><span>' + esc(k[0]) + '</span></div>'; }).join("");
+          $("#t-note").textContent = "Uses count Sunrose Vision analyses and follow-up questions. Updated " + fmtDate(j.generated_at, true) + ".";
+          draw();
+        }).catch(function (e) { $("#t-list").innerHTML = '<p class="muted">' + esc(e.message) + '</p>'; });
+    };
+    var pick = function () {
+      if (!TOS) return [];
+      var f = $("#t-filter").value, q = $("#t-q").value.trim().toLowerCase();
+      return TOS.members.filter(function (m) {
+        if (q && (m.email || "").toLowerCase().indexOf(q) < 0) return false;
+        if (f === "never") return m.analyses === 0;
+        if (f === "active") return m.analyses_7d > 0;
+        if (f === "paid") return m.status === "paid" || m.status === "cancelled";
+        if (f === "trial") return m.status === "trial" || m.status === "early";
+        if (f === "expired") return m.status === "expired";
+        return true;
+      });
+    };
+    var draw = function () {
+      var rows = pick();
+      $("#t-list").innerHTML = rows.length ? '<p class="muted">' + rows.length + ' shown</p><div class="rows">' + rows.map(function (m) {
+        var plan = m.plan ? (m.plan === "yearly" ? " · Yearly" : " · Monthly") : "";
+        var until = m.until ? (m.status === "expired" ? " on " : " until ") + fmtDate(m.until) : "";
+        var useTxt = m.analyses ? m.analyses + " uses · " + m.analyses_7d + " this week · last " + fmtDate(m.last_analysis) : "No analyses yet";
+        return '<div class="row" style="cursor:default"><small class="d">Joined ' + esc(fmtDate(m.joined)) + '</small><span><strong style="font-family:var(--body);font-weight:600">' +
+          '<a href="mailto:' + esc(m.email) + '" style="color:inherit">' + esc(m.email) + '</a></strong>' +
+          '<span class="tos-meta">' + esc(useTxt) + '</span><span class="tos-meta">' + esc(TOS_LABEL[m.status] + plan + until) + (m.last_login ? ' · last login ' + esc(fmtDate(m.last_login)) : '') + '</span></span>' +
+          '<span class="pill s-' + esc(m.status) + '">' + esc(TOS_LABEL[m.status]) + '</span></div>';
+      }).join("") + '</div>' : '<div class="empty">No members match.</div>';
+    };
+    $("#t-filter").addEventListener("change", draw); $("#t-q").addEventListener("input", draw);
+    $("#t-refresh").addEventListener("click", load);
+    $("#t-csv").addEventListener("click", function () {
+      var rows = pick(), cell = function (v) { return '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"'; };
+      var csv = "email,status,plan,until,joined,last_login,analyses,analyses_7d,last_analysis\n" + rows.map(function (m) {
+        return [m.email, m.status, m.plan, m.until, m.joined, m.last_login, m.analyses, m.analyses_7d, m.last_analysis].map(cell).join(",");
+      }).join("\n");
+      var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = "trader-os-members.csv"; document.body.appendChild(a); a.click(); a.remove();
+    });
+    load();
   }
 
   /* ---------- Team & activity (super admin) ---------- */
